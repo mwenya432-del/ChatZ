@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chatz</title>
+<style>
+:root{--bg:#f2f5ff;--card:#fff;--ink:#17203d;--line:#d5dcf2;--blue:#3451e0;--red:#c9304a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10162b;--card:#1a2242;--ink:#eef1ff;--line:#313c68;--blue:#5670f5;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+header,form,.row{display:flex;gap:8px;align-items:center;padding:10px;background:var(--card);flex-wrap:wrap}
+header b{font-size:22px;color:var(--blue);margin-right:auto}
+input{flex:1;min-width:0;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit}
+button{padding:11px 14px;border:0;border-radius:10px;background:var(--blue);color:#fff;font:inherit}
+button:disabled{opacity:.4}
+.red{background:var(--red)}
+#log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:80%;padding:9px 13px;border-radius:16px;background:var(--card);align-self:flex-start;overflow-wrap:anywhere}
+.me{align-self:flex-end;background:var(--blue);color:#fff}
+.note{align-self:center;font-size:13px;opacity:.7;text-align:center}
+#call{display:none;position:relative;background:#000;height:45vh}
+#remote{width:100%;height:100%;object-fit:contain}
+#local{position:absolute;right:8px;top:8px;width:28%;border-radius:8px}
+#ring{display:none}
+</style>
+</head>
+<body>
+<header><b>Chatz</b><span id="status">Connecting…</span></header>
+<div class="row"><span>Your code: <strong id="myid">…</strong></span><button id="copy">Copy</button></div>
+<div class="row"><input id="friend" placeholder="Friend’s code"><button id="connect">Connect</button></div>
+<div class="row"><button id="audio" disabled>Audio call</button><button id="video" disabled>Video call</button></div>
+<div class="row" id="ring"><span id="who"></span><button id="accept">Answer</button><button id="decline" class="red">Decline</button></div>
+<div id="call"><video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted></video></div>
+<div class="row" id="controls" style="display:none"><button id="mute">Mute</button><button id="cam">Camera off</button><button id="hang" class="red">End call</button></div>
+<div id="log"><div class="note">Send your code to a friend, or type theirs and tap Connect.</div></div>
+<form id="form"><input id="text" placeholder="Message" autocomplete="off"><button id="send" disabled>Send</button></form>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let conn, call, incoming, stream;
+
+function add(text,cls){
+  const d=document.createElement('div');
+  d.className=cls; d.textContent=text;
+  $('log').appendChild(d); $('log').scrollTop=1e9;
+}
+function setConnected(on){
+  ['send','audio','video'].forEach(i=>$(i).disabled=!on);
+  $('status').textContent=on?'Friend connected':'Ready';
+}
+
+let saved;
+try{saved=localStorage.getItem('chatz-id')}catch(e){}
+const id=saved||'chatz-'+Math.random().toString(36).slice(2,8);
+try{localStorage.setItem('chatz-id',id)}catch(e){}
+const peer=new Peer(id);
+
+peer.on('open',i=>{$('myid').textContent=i;$('status').textContent='Ready'});
+peer.on('error',e=>add('Problem: '+e.type+'. Check the code and your internet, then try again.','note'));
+peer.on('disconnected',()=>peer.reconnect());
+
+function useConn(c){
+  if(conn&&conn!==c) conn.close();
+  conn=c;
+  c.on('open',()=>{setConnected(true);add('Connected to '+c.peer,'note')});
+  c.on('data',d=>{
+    if(c!==conn) return;
+    if(d.type==='msg') add(d.text,'msg');
+    if(d.type==='end') endCall();
+  });
+  c.on('close',()=>{if(c===conn){setConnected(false);endCall();add('Friend left','note')}});
+}
+peer.on('connection',useConn);
+$('connect').onclick=()=>{
+  const f=$('friend').value.trim().toLowerCase();
+  if(f&&f!==id) useConn(peer.connect(f));
+};
+$('copy').onclick=()=>navigator.clipboard.writeText(id).then(()=>$('copy').textContent='Copied');
+
+$('form').onsubmit=e=>{
+  e.preventDefault();
+  const t=$('text').value.trim();
+  if(!t||!conn||!conn.open) return;
+  conn.send({type:'msg',text:t});
+  add(t,'msg me'); $('text').value='';
+};
+
+async function getMedia(video){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true,video});
+  }catch(e){
+    add('Allow microphone and camera access, and open Chatz from an https link.','note');
+    return false;
+  }
+  $('local').srcObject=stream;
+  $('local').style.display=video?'block':'none';
+  $('cam').style.display=video?'':'none';
+  return true;
+}
+function showCall(c){
+  call=c;
+  $('call').style.display='block';
+  $('controls').style.display='flex';
+  c.on('stream',s=>$('remote').srcObject=s);
+  c.on('close',endCall);
+}
+async function startCall(video){
+  if(call||!await getMedia(video)) return;
+  showCall(peer.call(conn.peer,stream,{metadata:{video}}));
+}
+$('audio').onclick=()=>startCall(false);
+$('video').onclick=()=>startCall(true);
+
+peer.on('call',c=>{
+  if(call||incoming){c.close();return}
+  incoming=c;
+  $('who').textContent=(c.metadata.video?'Video':'Audio')+' call from '+c.peer;
+  $('ring').style.display='flex';
+  c.on('close',endCall);
+});
+$('accept').onclick=async()=>{
+  const c=incoming;
+  if(!c||!await getMedia(c.metadata.video)) return;
+  if(c!==incoming){stream.getTracks().forEach(t=>t.stop());return}
+  incoming=null; $('ring').style.display='none';
+  c.answer(stream); showCall(c);
+};
+
+function endCall(){
+  const a=call,b=incoming;
+  call=incoming=null;
+  if(a) a.close();
+  if(b) b.close();
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+  $('remote').srcObject=$('local').srcObject=null;
+  ['ring','call','controls'].forEach(i=>$(i).style.display='none');
+  $('mute').textContent='Mute'; $('cam').textContent='Camera off';
+}
+function hang(){
+  if(conn&&conn.open) conn.send({type:'end'});
+  endCall();
+}
+$('hang').onclick=$('decline').onclick=hang;
+$('mute').onclick=()=>{
+  const t=stream.getAudioTracks()[0]; t.enabled=!t.enabled;
+  $('mute').textContent=t.enabled?'Mute':'Unmute';
+};
+$('cam').onclick=()=>{
+  const t=stream.getVideoTracks()[0]; t.enabled=!t.enabled;
+  $('cam').textContent=t.enabled?'Camera off':'Camera on';
+};
+</script>
+</body>
+</html>
